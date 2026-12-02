@@ -7,51 +7,64 @@ document.addEventListener('DOMContentLoaded', () => {
     let cacheUsuariosAdmin = [];
 
     // =========================================================
-    // 1. LOGIN DE ADMINISTRADOR (sp_login_usuario_admin)
+    // 1. AUTENTICACIÓN DEL ADMINISTRADOR (SUPABASE AUTH + JWT)
     // =========================================================
     const loginScreen = document.getElementById('adminLoginScreen');
     const appLayout = document.getElementById('adminAppLayout');
     const formLogin = document.getElementById('formLoginAdmin');
+    const loginError = document.getElementById('loginError');
 
-    if (sessionStorage.getItem('ureta_admin_logged') === 'true') {
+    async function abrirPanelAutenticado() {
         loginScreen.style.display = 'none';
         appLayout.style.display = 'grid';
-        inicializarPanelConSupabase();
+        await inicializarPanelConSupabase();
+        if (typeof window.actualizarResumenEnVivo === 'function') {
+            window.actualizarResumenEnVivo();
+        }
     }
+
+    // Verificar si ya existe una sesión JWT válida al recargar la página
+    (async () => {
+        if (typeof tieneSesionAdminActiva === 'function' && tieneSesionAdminActiva()) {
+            const token = await obtenerTokenBearerSupabase();
+            if (token && token !== SUPABASE_KEY) {
+                await abrirPanelAutenticado();
+            } else {
+                sessionStorage.removeItem('ureta_admin_logged');
+            }
+        }
+    })();
 
     formLogin.addEventListener('submit', async (e) => {
         e.preventDefault();
+        if (loginError) loginError.style.display = 'none';
+
         const email = document.getElementById('loginEmail').value.trim();
         const pass = document.getElementById('loginPass').value.trim();
-        let accesoValido = false;
+        const btnSubmit = formLogin.querySelector('button[type="submit"]');
+        if (btnSubmit) btnSubmit.disabled = true;
 
-        if (typeof llamarProcedimiento === 'function' && supabaseEstaConfigurado()) {
-            const respLogin = await llamarProcedimiento('sp_login_usuario_admin', {
-                p_email: email,
-                p_password: pass
-            });
-            if (respLogin && respLogin.autenticado) {
-                accesoValido = true;
-                document.getElementById('adminNombreUsuario').innerHTML = `<i class="fa-solid fa-user-shield"></i> ${respLogin.nombre} (${respLogin.rol})`;
+        try {
+            const resultado = await iniciarSesionAdminSupabase(email, pass);
+            if (resultado && resultado.ok) {
+                await abrirPanelAutenticado();
+            } else {
+                if (loginError) {
+                    loginError.textContent = 'Correo o contraseña incorrectos.';
+                    loginError.style.display = 'block';
+                }
             }
-        }
-
-        if (email === 'admin@estudio-ureta.com' && pass === 'Ureta2026*') {
-            accesoValido = true;
-        }
-
-        if (accesoValido) {
-            sessionStorage.setItem('ureta_admin_logged', 'true');
-            loginScreen.style.display = 'none';
-            appLayout.style.display = 'grid';
-            inicializarPanelConSupabase();
-        } else {
-            document.getElementById('loginError').style.display = 'block';
+        } finally {
+            if (btnSubmit) btnSubmit.disabled = false;
         }
     });
 
-    document.getElementById('btnCerrarSesion').addEventListener('click', () => {
-        sessionStorage.removeItem('ureta_admin_logged');
+    document.getElementById('btnCerrarSesion').addEventListener('click', async () => {
+        if (typeof cerrarSesionAdminSupabase === 'function') {
+            await cerrarSesionAdminSupabase();
+        } else {
+            sessionStorage.removeItem('ureta_admin_logged');
+        }
         window.location.reload();
     });
 

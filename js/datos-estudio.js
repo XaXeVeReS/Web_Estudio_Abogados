@@ -1,108 +1,254 @@
 // =========================================================================
-// 1. CONECTOR OFICIAL A SUPABASE (VISTAS, PROCEDIMIENTOS Y STORAGE)
+// 1. CONFIGURACIÓN, SUPABASE AUTH Y CONECTOR OFICIAL
 // =========================================================================
 const SUPABASE_URL = 'https://fzbvyrwraihpetrzpdgq.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_35QlL8aPA-TZ_PBKV15fpw_lt-fQiAm';
+const SUPABASE_ANON_KEY = SUPABASE_KEY; // Alias para compatibilidad con el resto del proyecto
+
+const AUTH_STORAGE_KEY = 'ureta_supabase_auth_session';
 
 function supabaseEstaConfigurado() {
-    return typeof SUPABASE_URL === 'string' && SUPABASE_URL.startsWith('https://') && SUPABASE_KEY.length > 15;
+    return (
+        typeof SUPABASE_URL === 'string' &&
+        SUPABASE_URL.startsWith('https://') &&
+        typeof SUPABASE_KEY === 'string' &&
+        SUPABASE_KEY.length > 20
+    );
 }
 
-async function consultarVistaSupabase(vistaOTabla, filtro = '?select=*') {
-    if (!supabaseEstaConfigurado()) return null;
+// --- Gestión de sesión JWT de Supabase Auth (Solo para Panel Admin) ---
+function guardarSesionAdminSupabase(data) {
+    if (!data || !data.access_token) return;
+    const sesion = {
+        access_token: data.access_token,
+        refresh_token: data.refresh_token || '',
+        expires_at: Date.now() + ((data.expires_in || 3600) - 60) * 1000,
+        user: data.user || null
+    };
+    sessionStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(sesion));
+    sessionStorage.setItem('ureta_admin_logged', 'true');
+}
+
+function obtenerSesionAdminSupabase() {
     try {
-        const res = await fetch(`${SUPABASE_URL}/rest/v1/${vistaOTabla}${filtro}`, {
-            headers: { 'apikey': SUPABASE_KEY, 'Authorization': `Bearer ${SUPABASE_KEY}` }
-        });
-        return res.ok ? await res.json() : null;
+        const raw = sessionStorage.getItem(AUTH_STORAGE_KEY);
+        return raw ? JSON.parse(raw) : null;
     } catch {
         return null;
     }
 }
 
+async function refrescarSesionAdminSupabase() {
+    const sesion = obtenerSesionAdminSupabase();
+    if (!sesion || !sesion.refresh_token) return null;
+
+    try {
+        const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
+            method: 'POST',
+            headers: {
+                'apikey': SUPABASE_KEY,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ refresh_token: sesion.refresh_token })
+        });
+        if (!res.ok) {
+            sessionStorage.removeItem(AUTH_STORAGE_KEY);
+            sessionStorage.removeItem('ureta_admin_logged');
+            return null;
+        }
+        const nueva = await res.json();
+        guardarSesionAdminSupabase(nueva);
+        return nueva.access_token;
+    } catch {
+        return null;
+    }
+}
+
+async function obtenerTokenBearerSupabase() {
+    const sesion = obtenerSesionAdminSupabase();
+    if (!sesion || !sesion.access_token) return SUPABASE_KEY;
+
+    // Si el JWT está por vencer, renovarlo automáticamente
+    if (sesion.expires_at && Date.now() >= sesion.expires_at) {
+        const tokenRenovado = await refrescarSesionAdminSupabase();
+        return tokenRenovado || SUPABASE_KEY;
+    }
+    return sesion.access_token;
+}
+
+function tieneSesionAdminActiva() {
+    const sesion = obtenerSesionAdminSupabase();
+    return Boolean(sesion && sesion.access_token);
+}
+
+async function iniciarSesionAdminSupabase(email, password) {
+    if (!supabaseEstaConfigurado()) return { ok: false, error: 'Supabase no está configurado.' };
+    try {
+        const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+            method: 'POST',
+            headers: {
+                'apikey': SUPABASE_KEY,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ email, password })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.access_token) {
+            return { ok: false, error: data.error_description || data.msg || 'Credenciales incorrectas.' };
+        }
+        guardarSesionAdminSupabase(data);
+        return { ok: true, user: data.user };
+    } catch (err) {
+        console.error('Error iniciando sesión en Supabase Auth:', err);
+        return { ok: false, error: 'Error de conexión con el servidor de autenticación.' };
+    }
+}
+
+async function cerrarSesionAdminSupabase() {
+    const sesion = obtenerSesionAdminSupabase();
+    if (sesion && sesion.access_token) {
+        try {
+            await fetch(`${SUPABASE_URL}/auth/v1/logout`, {
+                method: 'POST',
+                headers: {
+                    'apikey': SUPABASE_KEY,
+                    'Authorization': `Bearer ${sesion.access_token}`
+                }
+            });
+        } catch (err) {
+            console.warn('Aviso al cerrar sesión remota:', err);
+        }
+    }
+    sessionStorage.removeItem(AUTH_STORAGE_KEY);
+    sessionStorage.removeItem('ureta_admin_logged');
+    // Limpiar caché local de tablas confidenciales al salir del panel
+    localStorage.removeItem('ureta_contactos_db');
+    localStorage.removeItem('ureta_postulaciones_db');
+}
+
+// --- A. Consultar cualquier Vista (vw_...) o Tabla de Supabase ---
+async function consultarVistaSupabase(nombreVistaOTabla, filtro = '?select=*') {
+    if (!supabaseEstaConfigurado()) return null;
+    try {
+        const token = await obtenerTokenBearerSupabase();
+        const res = await fetch(`${SUPABASE_URL}/rest/v1/${nombreVistaOTabla}${filtro}`, {
+            method: 'GET',
+            headers: {
+                'apikey': SUPABASE_KEY,
+                'Authorization': `Bearer ${token}`
+            }
+        });
+        return res.ok ? await res.json() : null;
+    } catch (err) {
+        console.warn(`Aviso al consultar ${nombreVistaOTabla} en Supabase:`, err);
+        return null;
+    }
+}
+
+// --- B. Llamar a Procedimientos Almacenados (sp_...) ---
 async function llamarProcedimiento(nombreSp, parametros = {}) {
     if (!supabaseEstaConfigurado()) return null;
     try {
+        const token = await obtenerTokenBearerSupabase();
         const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${nombreSp}`, {
             method: 'POST',
             headers: {
                 'apikey': SUPABASE_KEY,
-                'Authorization': `Bearer ${SUPABASE_KEY}`,
+                'Authorization': `Bearer ${token}`,
                 'Content-Type': 'application/json'
             },
             body: JSON.stringify(parametros)
         });
         if (!res.ok) return null;
-        const txt = await res.text();
-        return txt ? JSON.parse(txt) : true;
-    } catch {
+        const texto = await res.text();
+        return texto ? JSON.parse(texto) : true;
+    } catch (err) {
+        console.warn(`Aviso en procedimiento ${nombreSp}:`, err);
         return null;
     }
 }
 
-async function supabaseRest(tabla, metodo = 'GET', query = '', body = null) {
-    if (!supabaseEstaConfigurado()) return null;
-    const opciones = {
-        method: metodo,
-        headers: {
-            'apikey': SUPABASE_KEY,
-            'Authorization': `Bearer ${SUPABASE_KEY}`,
-            'Content-Type': 'application/json',
-            'Prefer': 'return=representation'
-        }
-    };
-    if (body) opciones.body = JSON.stringify(body);
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/${tabla}${query}`, opciones);
-    if (!res.ok) return null;
-    return metodo === 'DELETE' ? true : await res.json();
-}
-
-// Subida unificada para PDFs (cvs_postulantes) e Imágenes (imagenes_web)
-async function subirArchivoStorageSupabase(bucket, archivo, subcarpeta = '') {
+// --- C. Subir archivos (PDF o Imágenes) a Supabase Storage ---
+async function subirArchivoStorageSupabase(bucket, archivo) {
     if (!supabaseEstaConfigurado() || !archivo) return null;
     try {
-        const ext = archivo.name.split('.').pop().toLowerCase() || 'bin';
-        const base = archivo.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-        const prefijo = subcarpeta ? `${subcarpeta}/` : '';
-        const ruta = `${prefijo}${Date.now()}_${Math.random().toString(36).substring(2, 7)}_${base}`;
+        const token = await obtenerTokenBearerSupabase();
+        const nombreLimpio = archivo.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const nombreUnico = `${Date.now()}_${nombreLimpio}`;
+        const urlSubida = `${SUPABASE_URL}/storage/v1/object/${bucket}/${nombreUnico}`;
 
-        const res = await fetch(`${SUPABASE_URL}/storage/v1/object/${bucket}/${ruta}`, {
+        const res = await fetch(urlSubida, {
             method: 'POST',
             headers: {
                 'apikey': SUPABASE_KEY,
-                'Authorization': `Bearer ${SUPABASE_KEY}`,
-                'Content-Type': archivo.type || (ext === 'pdf' ? 'application/pdf' : 'image/jpeg'),
-                'x-upsert': 'true'
+                'Authorization': `Bearer ${token}`,
+                'Content-Type': archivo.type || 'application/octet-stream'
             },
             body: archivo
         });
-        return res.ok ? `${SUPABASE_URL}/storage/v1/object/public/${bucket}/${ruta}` : null;
-    } catch {
+
+        if (res.ok) {
+            return `${SUPABASE_URL}/storage/v1/object/public/${bucket}/${nombreUnico}`;
+        }
+        return null;
+    } catch (err) {
+        console.warn('Error subiendo archivo a Supabase Storage:', err);
         return null;
     }
 }
 
+// --- D. Subir imagen web desde el Panel Admin (bucket imagenes_web) ---
 async function subirImagenWebSupabase(archivo, carpeta = 'general') {
-    return await subirArchivoStorageSupabase('imagenes_web', archivo, carpeta);
-}
+    if (!archivo) return null;
+    if (!supabaseEstaConfigurado()) {
+        alert('Supabase no está configurado.');
+        return null;
+    }
 
-async function subirCvPdfASupabase(archivo, datosPostulante) {
-    const urlPdfPublica = await subirArchivoStorageSupabase('cvs_postulantes', archivo);
-    return await llamarProcedimiento('sp_registrar_postulacion_con_cv', {
-        p_puesto: datosPostulante.puesto,
-        p_nombres: datosPostulante.nombres,
-        p_documento: datosPostulante.documento,
-        p_correo: datosPostulante.correo,
-        p_telefono: datosPostulante.telefono,
-        p_profesion: datosPostulante.profesion,
-        p_experiencia: datosPostulante.experiencia,
-        p_mensaje: datosPostulante.mensaje || '',
-        p_nombre_archivo_cv: archivo.name,
-        p_url_archivo_cv: urlPdfPublica || archivo.name,
-        p_tamano_kb: Math.round(archivo.size / 1024) + ' KB'
+    const token = await obtenerTokenBearerSupabase();
+    const ext = archivo.name.split('.').pop().toLowerCase() || 'jpg';
+    const nombreLimpio = `${carpeta}/${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${ext}`;
+
+    const resp = await fetch(`${SUPABASE_URL}/storage/v1/object/imagenes_web/${nombreLimpio}`, {
+        method: 'POST',
+        headers: {
+            'apikey': SUPABASE_KEY,
+            'Authorization': `Bearer ${token}`,
+            'Content-Type': archivo.type || 'image/jpeg',
+            'x-upsert': 'true'
+        },
+        body: archivo
     });
+
+    if (!resp.ok) {
+        console.error('Error al subir imagen a Supabase:', await resp.text());
+        alert('No se pudo subir la imagen. Verifica que pese menos de 5 MB y sea JPG, PNG o WEBP.');
+        return null;
+    }
+
+    return `${SUPABASE_URL}/storage/v1/object/public/imagenes_web/${nombreLimpio}`;
 }
 
+// --- E. Helper genérico REST para CRUD directo ---
+async function supabaseRest(tabla, metodo = 'GET', query = '', body = null) {
+    if (!supabaseEstaConfigurado()) return null;
+    const token = await obtenerTokenBearerSupabase();
+    const headers = {
+        'apikey': SUPABASE_KEY,
+        'Authorization': `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        'Prefer': 'return=representation'
+    };
+    const opciones = { method: metodo, headers };
+    if (body) opciones.body = JSON.stringify(body);
+
+    const resp = await fetch(`${SUPABASE_URL}/rest/v1/${tabla}${query}`, opciones);
+    if (!resp.ok) {
+        console.error(`Error REST [${metodo}] ${tabla}:`, await resp.text());
+        return null;
+    }
+    return metodo === 'DELETE' ? true : await resp.json();
+}
 // =========================================================================
 // 2. RESPALDO LOCAL DE LAS 9 ÁREAS LEGALES OFICIALES
 // =========================================================================
