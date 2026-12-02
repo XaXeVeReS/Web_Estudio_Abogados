@@ -4,6 +4,14 @@
 (function () {
     const paginaActual = window.location.pathname.split('/').pop() || 'index.html';
     if (paginaActual === 'admin.html') return;
+    // Inyectar favicon automáticamente en todas las páginas públicas
+    if (!document.querySelector('link[rel="icon"]')) {
+        const linkIcon = document.createElement('link');
+        linkIcon.rel = 'icon';
+        linkIcon.type = 'image/svg+xml';
+        linkIcon.href = '/favicon.svg';
+        document.head.appendChild(linkIcon);
+    }
 
     // Enlaces oficiales de redes sociales (Edítalos aquí y cambian en toda la web)
     const REDES_ESTUDIO = {
